@@ -16,6 +16,18 @@ public static class BillingEndpoints
         api.MapGet("/status", async (HttpContext ctx, IUserContext userContext, BillingService billing) =>
             Results.Ok(await billing.GetStatusAsync(userContext.GetUserId(ctx), userContext.GetUserEmail(ctx))));
 
+        api.MapPost("/card", async (HttpContext ctx, IUserContext userContext, BillingService billing,
+            CreateCardCheckoutRequest request) =>
+            Results.Ok(await billing.CreateCardCheckoutAsync(userContext.GetUserId(ctx), userContext.GetUserEmail(ctx), request)));
+
+        api.MapGet("/card/{id:guid}", async (HttpContext ctx, IUserContext userContext, BillingService billing, Guid id) =>
+        {
+            var checkout = await billing.GetCardCheckoutAsync(userContext.GetUserId(ctx), id);
+            return checkout is null
+                ? Results.NotFound(new { message = "Pagamento com cartão não encontrado para este usuário." })
+                : Results.Ok(checkout);
+        });
+
         api.MapPost("/pix", async (
             HttpContext ctx,
             IUserContext userContext,

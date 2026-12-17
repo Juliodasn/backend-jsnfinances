@@ -36,6 +36,7 @@ public sealed partial class JsnFinancesDb
         try
         {
             await EnsurePixBillingSchemaAsync(connection);
+            await EnsureCardBillingSchemaAsync(connection);
             await EnsurePerfilSchemaAsync(connection);
             await EnsurePreferenciasSchemaAsync(connection);
             await EnsureOnboardingSchemaAsync(connection);

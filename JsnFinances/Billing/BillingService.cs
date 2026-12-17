@@ -31,6 +31,42 @@ public sealed class BillingService
     public Task<IReadOnlyList<BillingPlanDto>> ListPlansAsync()
         => _db.ListBillingPlansAsync();
 
+    public async Task<CardCheckoutDto> CreateCardCheckoutAsync(Guid userId, string? userEmail, CreateCardCheckoutRequest request)
+    {
+        var plan = await _db.GetBillingPlanAsync(NormalizePlanCode(request.PlanCode))
+            ?? throw new ArgumentException("Plano não encontrado ou inativo.");
+        if (plan.Valor <= 0) throw new ArgumentException("O plano precisa ter um valor maior que zero.");
+        var email = (string.IsNullOrWhiteSpace(request.PayerEmail) ? userEmail : request.PayerEmail)?.Trim();
+        if (string.IsNullOrWhiteSpace(email) || !System.Net.Mail.MailAddress.TryCreate(email, out var parsed)
+            || parsed.Address != email)
+            throw new ArgumentException("Informe um e-mail válido para o pagamento com cartão.");
+
+        // Persistir antes de expor o checkout evita receber um webhook sem cobrança local.
+        var id = Guid.NewGuid();
+        await _db.CreateCardCheckoutAsync(id, userId, plan);
+        var preference = await _mercadoPago.CreateCardPreferenceAsync(plan, userId, id, email);
+        await _db.SaveCardPreferenceAsync(id, userId, preference);
+        return await _db.GetCardCheckoutAsync(userId, id)
+            ?? throw new InvalidOperationException("Não foi possível salvar o checkout com cartão.");
+    }
+
+    public async Task<CardCheckoutDto?> GetCardCheckoutAsync(Guid userId, Guid id)
+    {
+        var checkout = await _db.GetCardCheckoutAsync(userId, id);
+        if (checkout is null) return null;
+        if (checkout.AccessUntil is null)
+        {
+            var payment = await _mercadoPago.FindCardPaymentAsync(id);
+            if (payment is not null)
+            {
+                await _db.ApplyCardPaymentAsync(payment);
+                _cache.Remove(GetBillingStatusCacheKey(userId));
+                checkout = await _db.GetCardCheckoutAsync(userId, id);
+            }
+        }
+        return checkout;
+    }
+
     public async Task<BillingStatusDto> GetStatusAsync(Guid userId, string? userEmail = null, bool forceRefresh = false)
     {
         if (_adminAccess.IsConfiguredAdminEmail(userEmail))
@@ -124,7 +160,15 @@ public sealed class BillingService
             || (action?.Contains("payment", StringComparison.OrdinalIgnoreCase) ?? false))
         {
             var payment = await _mercadoPago.GetPaymentAsync(dataId);
-            await _db.UpdatePixChargeFromWebhookPaymentAsync(payment);
+            if (payment.ExternalReference?.StartsWith("card:", StringComparison.Ordinal) == true)
+            {
+                var userId = await _db.ApplyCardPaymentAsync(payment);
+                if (userId.HasValue) _cache.Remove(GetBillingStatusCacheKey(userId.Value));
+            }
+            else
+            {
+                await _db.UpdatePixChargeFromWebhookPaymentAsync(payment);
+            }
         }
     }
 
